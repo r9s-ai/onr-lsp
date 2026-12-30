@@ -184,9 +184,11 @@ func (s *Server) Run() error {
 }
 
 // handle dispatches a decoded JSON-RPC message to the appropriate handler.
-// Notifications (ID == nil) with unknown methods are silently ignored.
-// Requests with unknown methods receive a null result reply.
-// s must not be nil.
+// msg.ID and msg.Params are forwarded as-is without pre-validation: a nil ID
+// suppresses the response (notification semantics), and malformed params cause
+// the handler to return a JSON-RPC -32602 error. Notifications (ID == nil) with
+// unknown methods are silently ignored. Requests with unknown methods receive a
+// null result reply. s must not be nil.
 func (s *Server) handle(msg inboundMessage) error {
 	switch msg.Method {
 	case "initialize":
@@ -261,7 +263,7 @@ func (s *Server) handleInitialize(id *json.RawMessage) error {
 }
 
 // handleCompletion handles the "textDocument/completion" LSP request.
-// id must be non-nil (this is always a request). params must be valid JSON.
+// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
 func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) error {
 	var p completionParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -273,7 +275,8 @@ func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) e
 }
 
 // handleHover handles the "textDocument/hover" LSP request.
-// id must be non-nil. params must be valid JSON. Returns null result when no hover info is available.
+// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
+// Returns null result when no hover info is available.
 func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error {
 	var p hoverParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -288,7 +291,7 @@ func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error 
 }
 
 // handleSemanticTokensFull handles the "textDocument/semanticTokens/full" LSP request.
-// id must be non-nil. params must be valid JSON.
+// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
 func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMessage) error {
 	var p semanticTokensParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -299,8 +302,8 @@ func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMe
 }
 
 // handleFormatting handles the "textDocument/formatting" LSP request.
+// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
 // Returns an empty edits list when the document is already formatted.
-// id must be non-nil. params must be valid JSON.
 func (s *Server) handleFormatting(id *json.RawMessage, params json.RawMessage) error {
 	var p formattingParams
 	if err := json.Unmarshal(params, &p); err != nil {
