@@ -21,6 +21,8 @@ type Options struct {
 	ServeRunner ServeRunner
 }
 
+// Run is the main entry point for onr-lsp. It normalises opts, constructs the root
+// command, sets the argument list, and executes it. args may be nil (defaults to os.Args[1:]).
 func Run(args []string, opts Options) error {
 	resolved := normalizeOptions(opts)
 	root := newRootCmd(resolved)
@@ -28,6 +30,8 @@ func Run(args []string, opts Options) error {
 	return root.Execute()
 }
 
+// normalizeOptions fills in nil fields of opts with their production defaults:
+// Stdin → os.Stdin, Stdout → os.Stdout, Stderr → os.Stderr, ServeRunner → defaultServeRunner.
 func normalizeOptions(opts Options) Options {
 	if opts.Stdin == nil {
 		opts.Stdin = os.Stdin

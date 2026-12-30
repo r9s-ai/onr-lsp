@@ -29,6 +29,8 @@ func newServeCmd(opts Options) *cobra.Command {
 	}
 }
 
+// runServeWithOptions delegates to opts.ServeRunner with the runtime options extracted from opts.
+// opts.ServeRunner must be non-nil (guaranteed by normalizeOptions).
 func runServeWithOptions(opts Options) error {
 	return opts.ServeRunner(ServeRuntimeOptions{
 		Stdin:     opts.Stdin,
@@ -38,6 +40,9 @@ func runServeWithOptions(opts Options) error {
 	})
 }
 
+// defaultServeRunner is the production ServeRunner implementation.
+// It sets lsp.ServerVersion, constructs the LSP server over opts.Stdin/Stdout,
+// and runs it until EOF or error. opts.Stdin, opts.Stdout, and opts.Stderr must be non-nil.
 func defaultServeRunner(opts ServeRuntimeOptions) error {
 	lsp.ServerVersion = opts.BuildInfo.Version
 	logger := log.New(opts.Stderr, "onr-lsp: ", log.LstdFlags|log.Lshortfile)

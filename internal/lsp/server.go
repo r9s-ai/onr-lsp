@@ -155,6 +155,9 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
+// Run reads JSON-RPC messages from s.in in a loop, dispatching each to handle.
+// Returns nil on clean EOF (client closed the connection), or a transport error.
+// s must not be nil.
 func (s *Server) Run() error {
 	for {
 		raw, err := readMessage(s.in)
@@ -180,6 +183,10 @@ func (s *Server) Run() error {
 	}
 }
 
+// handle dispatches a decoded JSON-RPC message to the appropriate handler.
+// Notifications (ID == nil) with unknown methods are silently ignored.
+// Requests with unknown methods receive a null result reply.
+// s must not be nil.
 func (s *Server) handle(msg inboundMessage) error {
 	switch msg.Method {
 	case "initialize":
@@ -227,6 +234,9 @@ func (s *Server) handle(msg inboundMessage) error {
 	}
 }
 
+// handleInitialize responds to the LSP "initialize" request with server capabilities.
+// id may be nil (notification — no reply is sent in that case via s.reply).
+// s must not be nil.
 func (s *Server) handleInitialize(id *json.RawMessage) error {
 	res := initializeResult{
 		Capabilities: serverCapabilities{
@@ -250,6 +260,8 @@ func (s *Server) handleInitialize(id *json.RawMessage) error {
 	return s.reply(id, res)
 }
 
+// handleCompletion handles the "textDocument/completion" LSP request.
+// id must be non-nil (this is always a request). params must be valid JSON.
 func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) error {
 	var p completionParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -260,6 +272,8 @@ func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) e
 	return s.reply(id, items)
 }
 
+// handleHover handles the "textDocument/hover" LSP request.
+// id must be non-nil. params must be valid JSON. Returns null result when no hover info is available.
 func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error {
 	var p hoverParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -273,6 +287,8 @@ func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error 
 	return s.reply(id, hover)
 }
 
+// handleSemanticTokensFull handles the "textDocument/semanticTokens/full" LSP request.
+// id must be non-nil. params must be valid JSON.
 func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMessage) error {
 	var p semanticTokensParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -282,6 +298,9 @@ func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMe
 	return s.reply(id, dsllang.CollectSemanticTokens(text))
 }
 
+// handleFormatting handles the "textDocument/formatting" LSP request.
+// Returns an empty edits list when the document is already formatted.
+// id must be non-nil. params must be valid JSON.
 func (s *Server) handleFormatting(id *json.RawMessage, params json.RawMessage) error {
 	var p formattingParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -304,6 +323,9 @@ func (s *Server) handleFormatting(id *json.RawMessage, params json.RawMessage) e
 	return s.reply(id, edits)
 }
 
+// publishDiagnostics sends a "textDocument/publishDiagnostics" notification for uri.
+// No-op when uri is not in s.docs. uri must be non-empty.
+// s must not be nil.
 func (s *Server) publishDiagnostics(uri string) error {
 	text, ok := s.docs[uri]
 	if !ok {
@@ -317,6 +339,9 @@ func (s *Server) publishDiagnostics(uri string) error {
 	return s.notify("textDocument/publishDiagnostics", params)
 }
 
+// reply sends a JSON-RPC success response with the given result.
+// No-op when id is nil (notification). result may be nil.
+// s must not be nil.
 func (s *Server) reply(id *json.RawMessage, result interface{}) error {
 	if id == nil {
 		return nil
@@ -333,6 +358,9 @@ func (s *Server) reply(id *json.RawMessage, result interface{}) error {
 	return writeMessage(s.out, resp)
 }
 
+// replyError sends a JSON-RPC error response with the given error code and message.
+// No-op when id is nil (notification). code is a JSON-RPC error code; msg must be non-empty.
+// s must not be nil.
 func (s *Server) replyError(id *json.RawMessage, code int, msg string) error {
 	if id == nil {
 		return nil
@@ -352,6 +380,9 @@ func (s *Server) replyError(id *json.RawMessage, code int, msg string) error {
 	return writeMessage(s.out, resp)
 }
 
+// notify sends a JSON-RPC notification (no ID) with the given method and params.
+// method must be non-empty. params may be nil.
+// s must not be nil.
 func (s *Server) notify(method string, params interface{}) error {
 	payload := map[string]interface{}{
 		"jsonrpc": "2.0",
@@ -361,6 +392,9 @@ func (s *Server) notify(method string, params interface{}) error {
 	return writeMessage(s.out, payload)
 }
 
+// readMessage reads one LSP message from r by parsing the Content-Length header
+// and reading exactly that many bytes. r must be non-nil.
+// Returns io.EOF when the stream ends cleanly before the header.
 func readMessage(r *bufio.Reader) ([]byte, error) {
 	contentLength := -1
 	for {
@@ -391,6 +425,8 @@ func readMessage(r *bufio.Reader) ([]byte, error) {
 	return buf, nil
 }
 
+// writeMessage serialises payload to JSON and writes it as an LSP framed message
+// (Content-Length header + blank line + body). w must be non-nil.
 func writeMessage(w io.Writer, payload interface{}) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -404,6 +440,9 @@ func writeMessage(w io.Writer, payload interface{}) error {
 	return err
 }
 
+// complete returns LSP completion items for the given cursor position in text.
+// Handles enum-argument, mode, and directive completion in that priority order.
+// text may be empty. pos.Line and pos.Character must be ≥ 0.
 func complete(text string, pos Position) []CompletionItem {
 	line := lineAt(text, pos.Line)
 	prefix := line
