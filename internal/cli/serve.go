@@ -18,7 +18,8 @@ type ServeRuntimeOptions struct {
 
 type ServeRunner func(opts ServeRuntimeOptions) error
 
-// newServeCmd returns a non-nil serve command.
+// newServeCmd binds serve to the same normalized options as the root command.
+// opts.ServeRunner and all three streams must be non-nil.
 func newServeCmd(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "serve",
@@ -30,7 +31,8 @@ func newServeCmd(opts Options) *cobra.Command {
 }
 
 // runServeWithOptions delegates to opts.ServeRunner with the runtime options extracted from opts.
-// opts.ServeRunner must be non-nil (guaranteed by normalizeOptions).
+// normalizeOptions supplies a non-nil runner and streams. Keep stderr separate
+// from stdout so logging cannot corrupt the JSON-RPC stream.
 func runServeWithOptions(opts Options) error {
 	return opts.ServeRunner(ServeRuntimeOptions{
 		Stdin:     opts.Stdin,

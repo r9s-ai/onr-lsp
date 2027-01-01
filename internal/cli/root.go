@@ -21,8 +21,9 @@ type Options struct {
 	ServeRunner ServeRunner
 }
 
-// Run is the main entry point for onr-lsp. It normalises opts, constructs the root
-// command, sets the argument list, and executes it. args may be nil (defaults to os.Args[1:]).
+// Run executes one command. When args is nil, Cobra reads os.Args[1:].
+// An empty slice runs the default server. Run normalizes opts once so the
+// root command and subcommands share the same streams and runner.
 func Run(args []string, opts Options) error {
 	resolved := normalizeOptions(opts)
 	root := newRootCmd(resolved)
@@ -48,7 +49,9 @@ func normalizeOptions(opts Options) Options {
 	return opts
 }
 
-// newRootCmd returns a non-nil root command.
+// newRootCmd binds the root and subcommands to the supplied options.
+// Run supplies non-nil streams and a runner through normalizeOptions.
+// Invoking the root without a subcommand uses the same runner as serve.
 func newRootCmd(opts Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "onr-lsp",

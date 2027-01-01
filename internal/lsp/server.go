@@ -14,6 +14,7 @@ import (
 	"github.com/r9s-ai/open-next-router/onr-core/pkg/dslspec"
 )
 
+// ServerVersion is advertised during initialize. Set it before starting Run.
 var ServerVersion = "dev"
 
 type Server struct {
@@ -25,7 +26,10 @@ type Server struct {
 	shuttingDown bool
 }
 
-// NewServer returns a non-nil LSP server.
+// NewServer returns a non-nil server with an empty document store.
+// in and out must be non-nil streams for framed JSON-RPC messages.
+// Run requires a non-nil logger that writes separately from out. Direct
+// handler calls that bypass Run may use a nil logger.
 func NewServer(in io.Reader, out io.Writer, logger *log.Logger) *Server {
 	return &Server{
 		in:     bufio.NewReader(in),
@@ -155,9 +159,10 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
-// Run reads JSON-RPC messages from s.in in a loop, dispatching each to handle.
-// Returns nil on clean EOF (client closed the connection), or a transport error.
-// s must not be nil.
+// Run processes one message at a time on a non-nil server from NewServer.
+// The logger must be non-nil. Invalid JSON and handler errors are logged
+// and processing continues. A read returning io.EOF ends the loop normally.
+// Other read errors are returned to the caller.
 func (s *Server) Run() error {
 	for {
 		raw, err := readMessage(s.in)
@@ -177,18 +182,19 @@ func (s *Server) Run() error {
 		if msg.Method == "" {
 			continue
 		}
+		// Only a read error ends the loop. Even io.EOF from the exit handler
+		// is a dispatch result here, so the client must close the input stream.
 		if err := s.handle(msg); err != nil {
 			s.logger.Printf("handle method=%s error: %v", msg.Method, err)
 		}
 	}
 }
 
-// handle dispatches a decoded JSON-RPC message to the appropriate handler.
-// msg.ID and msg.Params are forwarded as-is without pre-validation: a nil ID
-// suppresses the response (notification semantics), and malformed params cause
-// the handler to return a JSON-RPC -32602 error. Notifications (ID == nil) with
-// unknown methods are silently ignored. Requests with unknown methods receive a
-// null result reply. s must not be nil.
+// handle dispatches a decoded message on a non-nil server from NewServer.
+// Method names are matched exactly. A nil ID suppresses replies but document
+// notifications can still publish diagnostics. Unknown requests receive a
+// null result and unknown notifications are ignored. Invalid document updates
+// return a decode error to Run. Query handlers reply with -32602 on decode errors.
 func (s *Server) handle(msg inboundMessage) error {
 	switch msg.Method {
 	case "initialize":
@@ -218,6 +224,8 @@ func (s *Server) handle(msg inboundMessage) error {
 		if len(p.ContentChanges) == 0 {
 			return nil
 		}
+		// The server advertises full document synchronization. Each change
+		// replaces the entire document, so only the final snapshot is needed.
 		s.docs[p.TextDocument.URI] = p.ContentChanges[len(p.ContentChanges)-1].Text
 		return s.publishDiagnostics(p.TextDocument.URI)
 	case "textDocument/completion":
@@ -262,8 +270,9 @@ func (s *Server) handleInitialize(id *json.RawMessage) error {
 	return s.reply(id, res)
 }
 
-// handleCompletion handles the "textDocument/completion" LSP request.
-// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
+// handleCompletion completes the document at the position in params.
+// s must be non-nil. A missing URI selects empty text. A nil id suppresses
+// the reply. Undecodable params produce a -32602 error response.
 func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) error {
 	var p completionParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -274,9 +283,9 @@ func (s *Server) handleCompletion(id *json.RawMessage, params json.RawMessage) e
 	return s.reply(id, items)
 }
 
-// handleHover handles the "textDocument/hover" LSP request.
-// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
-// Returns null result when no hover info is available.
+// handleHover looks up the symbol at the position in params on a non-nil s.
+// A nil id suppresses the reply. Undecodable params produce a -32602 error
+// response. A missing document or unavailable hover produces a null result.
 func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error {
 	var p hoverParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -290,8 +299,9 @@ func (s *Server) handleHover(id *json.RawMessage, params json.RawMessage) error 
 	return s.reply(id, hover)
 }
 
-// handleSemanticTokensFull handles the "textDocument/semanticTokens/full" LSP request.
-// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
+// handleSemanticTokensFull tokenizes the full document identified by params.
+// s must be non-nil. A missing URI selects empty text. A nil id suppresses
+// the reply. Undecodable params produce a -32602 error response.
 func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMessage) error {
 	var p semanticTokensParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -301,9 +311,10 @@ func (s *Server) handleSemanticTokensFull(id *json.RawMessage, params json.RawMe
 	return s.reply(id, dsllang.CollectSemanticTokens(text))
 }
 
-// handleFormatting handles the "textDocument/formatting" LSP request.
-// id may be nil (no reply sent — notification). Malformed params return a JSON-RPC -32602 error.
-// Returns an empty edits list when the document is already formatted.
+// handleFormatting formats the document using the options in params.
+// s must be non-nil. A nil id suppresses the reply. Undecodable params produce
+// a -32602 error response. The result is empty for unchanged text or contains
+// one edit replacing the entire document. The client applies the edit.
 func (s *Server) handleFormatting(id *json.RawMessage, params json.RawMessage) error {
 	var p formattingParams
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -327,7 +338,8 @@ func (s *Server) handleFormatting(id *json.RawMessage, params json.RawMessage) e
 }
 
 // publishDiagnostics sends a "textDocument/publishDiagnostics" notification for uri.
-// No-op when uri is not in s.docs. uri must be non-empty.
+// uri is the exact map key used by didOpen and didChange. Missing keys are
+// ignored. An empty diagnostics list clears previous findings on the client.
 // s must not be nil.
 func (s *Server) publishDiagnostics(uri string) error {
 	text, ok := s.docs[uri]
@@ -343,8 +355,8 @@ func (s *Server) publishDiagnostics(uri string) error {
 }
 
 // reply sends a JSON-RPC success response with the given result.
-// No-op when id is nil (notification). result may be nil.
-// s must not be nil.
+// s must be non-nil. A nil id suppresses output. A nil result encodes as
+// JSON null. Other results must be JSON-encodable.
 func (s *Server) reply(id *json.RawMessage, result interface{}) error {
 	if id == nil {
 		return nil
@@ -397,7 +409,8 @@ func (s *Server) notify(method string, params interface{}) error {
 
 // readMessage reads one LSP message from r by parsing the Content-Length header
 // and reading exactly that many bytes. r must be non-nil.
-// Returns io.EOF when the stream ends cleanly before the header.
+// A missing or negative length returns an error. Header read errors and
+// short-body errors from io.ReadFull are passed through to Run.
 func readMessage(r *bufio.Reader) ([]byte, error) {
 	contentLength := -1
 	for {
@@ -429,7 +442,8 @@ func readMessage(r *bufio.Reader) ([]byte, error) {
 }
 
 // writeMessage serialises payload to JSON and writes it as an LSP framed message
-// (Content-Length header + blank line + body). w must be non-nil.
+// (Content-Length header + blank line + body). w must be non-nil and payload
+// must be JSON-encodable. The length counts bytes in the encoded body.
 func writeMessage(w io.Writer, payload interface{}) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -445,7 +459,8 @@ func writeMessage(w io.Writer, payload interface{}) error {
 
 // complete returns LSP completion items for the given cursor position in text.
 // Handles enum-argument, mode, and directive completion in that priority order.
-// text may be empty. pos.Line and pos.Character must be ≥ 0.
+// text may be empty. Positions are zero-based. The prefix uses pos.Character
+// as a byte offset into the line. An out-of-range offset uses the whole line.
 func complete(text string, pos Position) []CompletionItem {
 	line := lineAt(text, pos.Line)
 	prefix := line
@@ -480,6 +495,9 @@ func modeCompletionPrefix(linePrefix, block string) (directive string, prefix st
 	return "", "", false
 }
 
+// directiveCompletionPrefix finds the last occurrence of a non-empty directive
+// in the text before the cursor. The preceding byte must be outside the word
+// or absent. A suffix must start with a space or tab. The argument is trimmed.
 func directiveCompletionPrefix(linePrefix, directive string) (string, bool) {
 	idx := strings.LastIndex(linePrefix, directive)
 	if idx < 0 {
@@ -498,6 +516,9 @@ func directiveCompletionPrefix(linePrefix, directive string) (string, bool) {
 	return strings.TrimSpace(after), true
 }
 
+// modeListByDirective looks up the exact block and directive names. When the
+// directive has a mode registry, merge built-ins with named modes in text.
+// text may be empty. Copy the built-ins before appending to protect the registry.
 func modeListByDirective(text, block, directive string) []string {
 	values := append([]string(nil), dslspec.ModesByDirectiveInBlock(directive, block)...)
 	modeBlock := dslspec.DirectiveModeRegistryBlockInBlock(directive, block)
@@ -560,6 +581,9 @@ func currentWordPrefix(linePrefix string) string {
 	return linePrefix[i+1:]
 }
 
+// completionItemsFromValues filters by the exact, case-sensitive prefix and
+// sorts by label. An empty prefix matches every value. Nil or empty values
+// return nil. The caller supplies the detail, documentation and LSP item kind.
 func completionItemsFromValues(values []string, prefix, detail, docs string, kind int) []CompletionItem {
 	if len(values) == 0 {
 		return nil
@@ -614,6 +638,8 @@ func isWordChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
 }
 
+// lineAt returns the zero-based line without its newline. Empty text and
+// out-of-range indices return an empty string.
 func lineAt(text string, line int) string {
 	if line < 0 {
 		return ""
