@@ -7,7 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newVersionCmd returns a non-nil version command.
+// newVersionCmd writes opts.BuildInfo to the non-nil opts.Stdout.
+// Only the build date is trimmed before printing.
 func newVersionCmd(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",

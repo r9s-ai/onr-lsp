@@ -18,7 +18,8 @@ type ServeRuntimeOptions struct {
 
 type ServeRunner func(opts ServeRuntimeOptions) error
 
-// newServeCmd returns a non-nil serve command.
+// newServeCmd binds serve to the same normalized options as the root command.
+// opts.ServeRunner and all three streams must be non-nil.
 func newServeCmd(opts Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "serve",
@@ -29,6 +30,9 @@ func newServeCmd(opts Options) *cobra.Command {
 	}
 }
 
+// runServeWithOptions delegates to opts.ServeRunner with the runtime options extracted from opts.
+// normalizeOptions supplies a non-nil runner and streams. Keep stderr separate
+// from stdout so logging cannot corrupt the JSON-RPC stream.
 func runServeWithOptions(opts Options) error {
 	return opts.ServeRunner(ServeRuntimeOptions{
 		Stdin:     opts.Stdin,
@@ -38,6 +42,9 @@ func runServeWithOptions(opts Options) error {
 	})
 }
 
+// defaultServeRunner is the production ServeRunner implementation.
+// It sets lsp.ServerVersion, constructs the LSP server over opts.Stdin/Stdout,
+// and runs it until EOF or error. opts.Stdin, opts.Stdout, and opts.Stderr must be non-nil.
 func defaultServeRunner(opts ServeRuntimeOptions) error {
 	lsp.ServerVersion = opts.BuildInfo.Version
 	logger := log.New(opts.Stderr, "onr-lsp: ", log.LstdFlags|log.Lshortfile)

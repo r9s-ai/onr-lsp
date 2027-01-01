@@ -17,6 +17,9 @@ type formatOptions struct {
 	write   bool
 }
 
+// newFormatCmd binds format to the normalized input and output streams.
+// opts.Stdin and opts.Stdout must be non-nil. An omitted or blank path
+// selects stdin. The command trims a supplied path before reading it.
 func newFormatCmd(opts Options) *cobra.Command {
 	formatOpts := formatOptions{tabSize: 2}
 	cmd := &cobra.Command{
@@ -60,6 +63,9 @@ func newFormatCmd(opts Options) *cobra.Command {
 	return cmd
 }
 
+// readFormatSource reads DSL source from stdin when path is "-", otherwise from the file at path.
+// in must be non-nil when path is "-" and may be nil for a file. The caller
+// supplies the trimmed path. Read errors identify the source.
 func readFormatSource(path string, in io.Reader) ([]byte, error) {
 	if path == "-" {
 		src, err := io.ReadAll(in)
@@ -75,6 +81,10 @@ func readFormatSource(path string, in io.Reader) ([]byte, error) {
 	return src, nil
 }
 
+// writeFormattedOutput writes formatted back to path when it differs from src.
+// Returns an error when path is "-" (stdin cannot be written back).
+// path is the trimmed file path used to read src. Unchanged content avoids
+// rewriting the file and triggering file watchers.
 func writeFormattedOutput(path string, src []byte, formatted string) error {
 	if path == "-" {
 		return errors.New("--write requires a file path")
